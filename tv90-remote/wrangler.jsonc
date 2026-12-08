@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tv90-remote",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-08",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TV90_REGISTRY",
+        "class_name": "TV90Registry"
+      },
+      {
+        "name": "TV90_ROOMS",
+        "class_name": "TV90Room"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "TV90Registry",
+        "TV90Room"
+      ]
+    }
+  ]
+}
