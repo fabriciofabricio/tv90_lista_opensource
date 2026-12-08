@@ -59,12 +59,13 @@ if (window.TV90_CEL) {
 }
 if (/[?&]semjogos=1/.test(location.search) || (/[?&]cast(=|&|$)/.test(location.search) && window.top !== window)) document.documentElement.classList.add('sem-jogos');
 if (/[?&]app=1/.test(location.search) || /TV90App/.test(navigator.userAgent)) document.documentElement.classList.add('tv90-app-h');
-(function() {
+// Smart TV: detectada uma vez aqui e guardada em window.TV90_EH_TV. O player usa
+// isso para começar os vídeos sem som (os navegadores de TV bloqueiam autoplay com
+// som em iframe) e só ligar o som quando o vídeo já está tocando.
+window.TV90_EH_TV = (function() {
   try {
-    if (window.top !== window) return;
-    var q = location.search;
-    if (/[?&](sala|cast|embed|tv=0|notv)/.test(q)) return;
-    if (!/^\/(index\.html?)?$/.test(location.pathname)) return;
+    if (/[?&]tv=1/.test(location.search)) return true;
+    if (/[?&](tv=0|notv)/.test(location.search)) return false;
     var UA = navigator.userAgent || '';
     var TV = /SMART-?TV|SmartTV|Tizen|Web0S|webOS|NetCast|HbbTV|BRAVIA|VIDAA|\bAFT[A-Z]|Android ?TV|Google ?TV|Roku|TPVision|NETTV|Vewd|Opera TV|Maple|SonyDTV|Viera|MiTV|MiBOX|Aquos|Skyworth|Coocaa|TV Bro|Puffin TV|\bTV\b|; ?TV;|DTV|\bTCL\b|Beyond ?TV|BrowseHere|Hisense|Philips ?TV|AOSP TV/i;
     var ehTV = TV.test(UA) && !/Mobile|iPhone|iPad|iPod|CrKey/i.test(UA);
@@ -76,7 +77,20 @@ if (/[?&]app=1/.test(location.search) || /TV90App/.test(navigator.userAgent)) do
     try {
       if (!ehTV && semToque && navigator.userAgentData && /android/i.test(navigator.userAgentData.platform || '') && !navigator.userAgentData.mobile) ehTV = true;
     } catch (e2) {}
-    if (ehTV && location.protocol !== 'file:') location.replace('/cast/index.html?modo=tv&z=' + Date.now());
+    return ehTV;
+  } catch (e) {
+    return false;
+  }
+})();
+(function() {
+  try {
+    if (window.top !== window) return;
+    var q = location.search;
+    if (/[?&](sala|cast|embed|tv=0|notv)/.test(q)) return;
+    if (!/\/(index\.html?)?$/.test(location.pathname)) return;
+    // Vai direto para o modo TV ("sala") no mesmo caminho: funciona também em
+    // hospedagem estática e em subpasta (ex.: GitHub Pages), sem depender de /cast/.
+    if (window.TV90_EH_TV && location.protocol !== 'file:') location.replace(location.pathname + '?sala&tv=1');
   } catch (e) {}
 })();
 if (/[?&]cast(=|&|$)/.test(location.search) && window.top === window) {
@@ -89,6 +103,10 @@ if (/[?&]cast(=|&|$)/.test(location.search) && window.top === window) {
   Keep tv90_lista_completa.js beside index_.html.
 -->
   <script src="./tv90_lista_completa.js">
+  </script>
+  <!-- Vídeos que o YouTube não deixa mais tocar fora do YouTube (gerado por
+       ferramentas/verifica-indisponiveis.mjs). Se faltar, o site segue normal. -->
+  <script src="./tv90_indisponiveis.js">
   </script>
   <script>
    (function() {
@@ -12480,6 +12498,7 @@ function pickRandomKidsVideo(opts) {
       if (!v || !poolMatch(v, mode)) continue;
       if (chIdx === exclCh && vIdx === exclV) continue;
       if (brokenVideos && brokenVideos.has(chIdx + ':' + vIdx)) continue;
+      if (tv90Indisponivel(v.id)) continue;
       candidates.push({
         chIdx,
         vIdx,
@@ -13166,7 +13185,7 @@ function buildYouTubeUrl(videoId, startSec) {
   if (rawOrigin && rawOrigin !== 'null' && /^https?:/i.test(rawOrigin)) {
     params.set('origin', rawOrigin);
   }
-  if (volume === 0) params.set('mute', '1');
+  if (volume === 0 || _apMudoAteTocar || _apSomBloqueado) params.set('mute', '1');
   return `https://www.youtube.com/embed/${videoId}?${params.toString()}`;
 }
 const buildYouTubeUrlRaw = buildYouTubeUrl;
@@ -13340,7 +13359,198 @@ function ytTrocaNoPlayer(id, start) {
   }]);
 }
 
+/*
+ * Autoplay restrito (Smart TVs e navegadores com política rígida).
+ *
+ * Navegadores de TV (Tizen, webOS, Android TV...) costumam bloquear o vídeo do
+ * YouTube que tenta começar COM SOM sozinho: o player fica parado na capa com o
+ * logo do YouTube e nunca dá play. Antes, o chkStart tratava isso como vídeo
+ * removido e pulava para o próximo, que travava do mesmo jeito.
+ *
+ * Agora, na TV (ou depois de detectar o bloqueio em qualquer aparelho):
+ *  - o vídeo começa sem som (isso os navegadores deixam) e, assim que está
+ *    tocando, o som é ligado;
+ *  - se a TV pausar logo depois de ligar o som, espera um pouco: muitas TVs só
+ *    engasgam e voltam a tocar com som. Só se o vídeo continuar parado é que o
+ *    navegador bloqueou de fato; aí segue mudo (sem aviso) e tenta ligar o som de
+ *    novo no próximo botão do controle e no próximo vídeo;
+ *  - se nem sem som o vídeo começar, mostra "Aperte OK" em vez de pular. Só pula
+ *    se, mesmo depois de um botão, o vídeo não começar.
+ * O botão de mudo (do controle do celular ou do site) continua valendo: com o
+ * TV90 mudo, o som não é ligado.
+ */
+var TV90_TV = !!window.TV90_EH_TV;
+var _apRestrito = TV90_TV; // começa cada vídeo sem som
+var _apMudoAteTocar = false; // segura o unMute até o vídeo tocar de verdade
+var _apSomBloqueado = false; // o navegador travou o vídeo quando o som foi ligado
+var _apUnmuteAt = 0;
+var _apChecaT = null;
+var _apViuTransicao = false; // o vídeo novo já passou por -1/3/5 (o 1 seguinte é dele, não do anterior)
+var _apJaTocou = false; // este aparelho já tocou algum vídeo (então autoplay mudo funciona aqui)
+var _apSeqTentado = 0,
+  _apSeqGesto = 0,
+  _apEspera = null; // { seq, retry } enquanto espera um botão
+
+function apLog(txt) {
+  if (typeof ytDiag === 'function') ytDiag(txt);
+}
+
+function apAviso() {
+  let el = document.getElementById('tv90ApAviso');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'tv90ApAviso';
+    el.setAttribute('role', 'status');
+    el.style.cssText = 'position:fixed;left:50%;bottom:9vh;transform:translateX(-50%);z-index:2147483000;' +
+      'padding:1.2vh 2.4vw;border:2px solid #4fd2ff;border-radius:12px;background:rgba(6,22,36,.92);' +
+      'color:#e6f5ff;font:clamp(18px,2.6vw,46px)/1.25 "VT323",monospace;text-align:center;' +
+      'box-shadow:0 0 14px rgba(79,210,255,.6);pointer-events:none;max-width:86vw';
+    el.innerHTML = '▶ Aperte <b style="color:#ffe94d;font-weight:normal">OK</b> no controle para começar o vídeo';
+    document.body.appendChild(el);
+  }
+  el.style.display = 'block';
+}
+
+function apEscondeAviso() {
+  const el = document.getElementById('tv90ApAviso');
+  if (el) el.style.display = 'none';
+}
+
+// chamado no começo de cada vídeo (antes de criar o iframe ou chamar loadVideoById).
+// reusa = o vídeo vai entrar no mesmo iframe: aí o primeiro "tocando" pode ainda ser
+// do vídeo anterior, então só vale depois de ver o novo carregando (-1/3/5).
+function tv90ApNovoVideo(reusa) {
+  _apEspera = null;
+  _apViuTransicao = !reusa;
+  _apUnmuteAt = 0;
+  clearTimeout(_apChecaT);
+  apEscondeAviso();
+  if (!_apRestrito) return;
+  _apMudoAteTocar = true;
+  sendYTCommand('mute');
+}
+
+// liga o som (se o TV90 não estiver no mudo). Se o navegador travar, tv90ApPausou percebe.
+function apLigaSom(motivo) {
+  if (isMuted || volume === 0) return;
+  _apSomBloqueado = false;
+  apLog('liga o som (' + motivo + ')');
+  if (typeof applyMuteToPlayer === 'function') applyMuteToPlayer();
+  if (typeof applyVolumeToPlayer === 'function') applyVolumeToPlayer();
+}
+
+// o YouTube avisou que está tocando (estado 1)
+function tv90ApTocou() {
+  _apJaTocou = true;
+  try {
+    tv90DesmarcaIndisponivel(activePlaybackVideoId(currentChannel)); // tocou: não está indisponível
+    tv90VerificaProximos();
+  } catch (e) {}
+  if (_apEspera) {
+    _apEspera = null;
+    apEscondeAviso();
+  }
+  if (!_apMudoAteTocar) return;
+  _apMudoAteTocar = false;
+  apLigaSom('vídeo começou');
+}
+
+// o YouTube pausou (estado 2) logo depois de ligar o som: confere se foi bloqueio
+function tv90ApPausou() {
+  if (!_apUnmuteAt || Date.now() - _apUnmuteAt > 2500) return;
+  const gameOn = (typeof pongActive !== 'undefined' && pongActive) ||
+    (typeof snakeActive !== 'undefined' && snakeActive) ||
+    (typeof enduroActive !== 'undefined' && enduroActive);
+  if (gameOn) return;
+  _apUnmuteAt = 0;
+  apLog('pausou ao ligar o som → confere se volta a tocar');
+  clearTimeout(_apChecaT);
+  // o handler do estado 2 já manda playVideo; dá tempo para a TV voltar COM som
+  const confere = (tentativa) => {
+    if (_ytLastState === 1) {
+      apLog('voltou a tocar com som');
+      return;
+    }
+    if (_ytLastState === 3 && tentativa < 3) {
+      _apChecaT = setTimeout(() => confere(tentativa + 1), 1500);
+      return;
+    }
+    _apRestrito = true;
+    _apSomBloqueado = true;
+    console.warn('[Canal 90] O navegador travou o vídeo ao ligar o som; segue mudo e tenta de novo no próximo botão');
+    apLog('BLOQUEADO (estado ' + _ytLastState + ') → segue mudo; tenta de novo no próximo botão/vídeo');
+    sendYTCommand('mute');
+    sendYTCommand('playVideo');
+  };
+  _apChecaT = setTimeout(() => confere(1), 1800);
+}
+
+// chkStart: o player respondeu mas o vídeo continua na capa. Devolve true se
+// cuidou do caso (e o chkStart não deve pular o vídeo).
+function tv90ApTravado(seq, retry) {
+  if (!(_ytMsgN > 0 && !ytSawPlaying && (_ytLastState === -1 || _ytLastState === 5 || _ytLastState === -9))) return false;
+  // Já tentou de novo (sem som) e este aparelho já tocou vídeo antes: não é bloqueio
+  // de autoplay, é o vídeo (indisponível sem aviso de erro, comum quando ele entra no
+  // mesmo player, ou carregando demais). Pula em vez de pedir OK.
+  if (_apJaTocou && _apSeqTentado === seq) {
+    apLog('parado na capa, mas aqui vídeo mudo já tocou → vídeo com problema, pula');
+    return false;
+  }
+  if (_apSeqTentado !== seq) {
+    // 1ª vez: provavelmente autoplay com som bloqueado. Tenta de novo sem som.
+    _apSeqTentado = seq;
+    _apRestrito = true;
+    _apMudoAteTocar = true;
+    console.warn('[Canal 90] Vídeo parado na capa (estado ' + _ytLastState + '); tentando sem som');
+    apLog('PARADO NA CAPA (estado ' + _ytLastState + ') → tenta sem som');
+    sendYTCommand('mute');
+    sendYTCommand('playVideo');
+    setTimeout(retry, 5000);
+    return true;
+  }
+  if (_apSeqGesto !== seq) {
+    // 2ª vez: nem sem som. Espera um botão em vez de pular para o próximo.
+    apLog('ainda na capa → espera OK');
+    _apEspera = {
+      seq,
+      retry
+    };
+    apAviso();
+    return true;
+  }
+  return false; // já apertaram um botão e mesmo assim não tocou: o vídeo tem problema
+}
+
+function tv90ApGesto(e) {
+  if (e && e.type === 'keydown' && (_apSomBloqueado || _apEspera)) apLog('tecla ' + (e.key || '?') + '/' + (e.keyCode || 0));
+  if (_apEspera) {
+    const esp = _apEspera;
+    _apEspera = null;
+    _apSeqGesto = esp.seq;
+    apEscondeAviso();
+    if (e && e.type === 'keydown' && (e.keyCode === 13 || e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    sendYTCommand('mute');
+    sendYTCommand('playVideo');
+    setTimeout(esp.retry, 7000);
+    return;
+  }
+  if (_apSomBloqueado && !_apMudoAteTocar) {
+    // voltar e mudo não ligam o som
+    if (e && e.type === 'keydown' && (/^(Escape|Back|GoBack|BrowserBack|AudioVolumeMute|VolumeMute)$/.test(e.key || '') || e.keyCode === 10009 || e.keyCode === 461)) return;
+    apLigaSom('botão');
+    sendYTCommand('playVideo');
+  }
+}
+['keydown', 'click', 'touchend'].forEach((ev) => window.addEventListener(ev, tv90ApGesto, true));
+
 function sendYTCommand(func, args) {
+  if (func === 'unMute') {
+    if (_apMudoAteTocar || _apSomBloqueado) return;
+    _apUnmuteAt = Date.now(); // se o YouTube pausar logo depois, foi o navegador bloqueando o som
+  } else if (func === 'pauseVideo' || func === 'stopVideo') _apUnmuteAt = 0; // pausa pedida pelo site
   const iframe = document.getElementById('ytplayer');
   if (!iframe || !iframe.contentWindow) return;
   try {
@@ -13393,7 +13603,10 @@ function updateVideoTitle() {
     setVideoTitleText(cVid.title || 'Comercial', cId);
     ytRatioStart(cId);
     fetch('https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=' + cId + '&format=json')
-      .then(r => r.ok ? r.json() : null)
+      .then(r => {
+        tv90OembedStatus(cId, r.status);
+        return r.ok ? r.json() : null;
+      })
       .then(data => {
         if (data && data.width > 0 && data.height > 0) ytRatioSet(cId, data.width / data.height);
         if (data && data.title) setVideoTitleText(data.title, cId);
@@ -13423,7 +13636,10 @@ function updateVideoTitle() {
   setVideoTitleText('Carregando título...', videoId);
   ytRatioStart(videoId);
   fetch('https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=' + videoId + '&format=json')
-    .then(r => r.ok ? r.json() : null)
+    .then(r => {
+      tv90OembedStatus(videoId, r.status);
+      return r.ok ? r.json() : null;
+    })
     .then(data => {
       if (data && data.width > 0 && data.height > 0) ytRatioSet(videoId, data.width / data.height);
       if (data && data.title) setVideoTitleText(data.title, videoId);
@@ -13858,7 +14074,7 @@ function activePlaybackVideoId(chIdx) {
 
 function pickRandomCommercialVideo() {
   if (!Array.isArray(TV90_COMMERCIAL_VIDEOS) || !TV90_COMMERCIAL_VIDEOS.length) return null;
-  let pool = TV90_COMMERCIAL_VIDEOS.filter((v) => v && v.id && !brokenCommercialIds.has(v.id));
+  let pool = TV90_COMMERCIAL_VIDEOS.filter((v) => v && v.id && !brokenCommercialIds.has(v.id) && !tv90Indisponivel(v.id));
   if (!pool.length) {
     brokenCommercialIds.clear();
     pool = TV90_COMMERCIAL_VIDEOS.filter((v) => v && v.id);
@@ -14050,7 +14266,113 @@ function parseBroadcastDurationString(value) {
 
 function isKnownUnavailableBroadcastVideo(video) {
   const title = String(video && video.title || '').trim();
-  return /^\[(?:deleted|private) video\]$/i.test(title);
+  return /^\[(?:deleted|private) video\]$/i.test(title) || tv90Indisponivel(video && video.id);
+}
+
+/*
+ * Vídeos que o YouTube já disse estarem indisponíveis (removidos, privados ou sem
+ * permissão para tocar fora do YouTube). Ficam salvos neste aparelho por 7 dias e
+ * saem do sorteio de todos os modos, inclusive da grade do Ao Vivo: não chegam
+ * nem a carregar. A confirmação vem do oEmbed do YouTube (404/401/403/400) ou do
+ * erro do próprio player (100/101/150).
+ */
+var _tv90Indisp = null;
+
+function tv90IndispMapa() {
+  if (_tv90Indisp) return _tv90Indisp;
+  _tv90Indisp = {};
+  try {
+    const d = JSON.parse(localStorage.getItem('tv90_indisp') || '{}');
+    const limite = Date.now() - 7 * 24 * 3600 * 1000;
+    if (d && typeof d === 'object') Object.keys(d).forEach((id) => {
+      if (+d[id] > limite) _tv90Indisp[id] = +d[id];
+    });
+  } catch (e) {}
+  return _tv90Indisp;
+}
+
+function tv90IndispSalva() {
+  try {
+    const m = tv90IndispMapa(),
+      ids = Object.keys(m);
+    if (ids.length > 3000) ids.sort((a, b) => m[a] - m[b]).slice(0, ids.length - 3000).forEach((id) => delete m[id]);
+    localStorage.setItem('tv90_indisp', JSON.stringify(m));
+  } catch (e) {}
+}
+
+var _tv90IndispFixos = null; // lista publicada junto com o site (tv90_indisponiveis.js)
+
+function tv90Indisponivel(id) {
+  if (!id) return false;
+  if (!_tv90IndispFixos) {
+    _tv90IndispFixos = new Set(Array.isArray(window.TV90_INDISPONIVEIS) ? window.TV90_INDISPONIVEIS : []);
+  }
+  return _tv90IndispFixos.has(id) || !!tv90IndispMapa()[id];
+}
+
+function tv90MarcaIndisponivel(id, motivo) {
+  if (!id || tv90Indisponivel(id)) return;
+  tv90IndispMapa()[id] = Date.now();
+  tv90IndispSalva();
+  console.warn('[Canal 90] Indisponível no YouTube (' + motivo + '), não será mais sorteado:', id);
+  if (typeof ytDiag === 'function') ytDiag('INDISPONÍVEL ' + id + ' (' + motivo + ')');
+}
+
+function tv90DesmarcaIndisponivel(id) {
+  if (!tv90Indisponivel(id)) return;
+  delete tv90IndispMapa()[id];
+  tv90IndispSalva();
+}
+
+// resposta do oEmbed do YouTube para um vídeo (status HTTP)
+function tv90OembedStatus(id, status) {
+  if (!id) return;
+  if (status >= 200 && status < 300) {
+    _tv90OembedVisto[id] = 1;
+    return;
+  }
+  if (!(status === 400 || status === 401 || status === 403 || status === 404)) return; // rede, limite etc.: não conclui nada
+  _tv90OembedVisto[id] = 1;
+  tv90MarcaIndisponivel(id, 'oEmbed ' + status);
+  try {
+    // é o vídeo que está entrando agora? pula já, sem esperar o player desistir
+    if (powered && !videoStartedPlaying && !ytSawPlaying && activePlaybackVideoId(currentChannel) === id) {
+      setTimeout(() => {
+        if (powered && !videoStartedPlaying && activePlaybackVideoId(currentChannel) === id) skipBrokenVideo('indisponível no YouTube (oEmbed ' + status + ')');
+      }, 0);
+    }
+  } catch (e) {}
+}
+
+// Enquanto um vídeo toca, confere em segundo plano alguns dos próximos candidatos
+// do canal, para os indisponíveis saírem do sorteio antes de serem escolhidos.
+var _tv90OembedVisto = {};
+var _tv90VerifFila = [],
+  _tv90VerifT = null,
+  _tv90VerifSeq = -1;
+
+function tv90VerificaProximos() {
+  try {
+    if (typeof fetch !== 'function' || _tv90VerifSeq === _loadSeq) return;
+    _tv90VerifSeq = _loadSeq;
+    const cand = channelShowCandidates(currentChannel, -1).eligible
+      .map((e) => e.v && e.v.id)
+      .filter((id) => id && !_tv90OembedVisto[id] && !tv90Indisponivel(id) && _tv90VerifFila.indexOf(id) < 0);
+    for (let i = 0; i < 8 && cand.length; i++) _tv90VerifFila.push(cand.splice(Math.floor(Math.random() * cand.length), 1)[0]);
+    if (!_tv90VerifT) tv90VerificaUm();
+  } catch (e) {}
+}
+
+function tv90VerificaUm() {
+  const id = _tv90VerifFila.shift();
+  if (!id) {
+    _tv90VerifT = null;
+    return;
+  }
+  _tv90VerifT = setTimeout(tv90VerificaUm, 1500);
+  fetch('https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=' + id + '&format=json')
+    .then((r) => tv90OembedStatus(id, r.status))
+    .catch(() => {});
 }
 
 function broadcastVideoDuration(video, state) {
@@ -14184,9 +14506,10 @@ function advanceRealisticBroadcastChannel(chIdx, now, reason) {
   const maxTransitions = 20000;
   while (transitions < maxTransitions) {
     const current = ch.videos[state.videoIndex];
-    const duration = broadcastVideoDuration(current, state);
+    const indisponivel = isKnownUnavailableBroadcastVideo(current);
+    const duration = indisponivel ? 0 : broadcastVideoDuration(current, state);
     if (!(duration > 0)) {
-      if (isKnownUnavailableBroadcastVideo(current)) {
+      if (indisponivel) {
         const previousIndex = state.videoIndex;
         const skippedAt = state.startWallTime + Math.max(0, state.startOffset) * 1000;
         const nextVideo = sorteiaAposFim(chIdx, previousIndex, new Date(skippedAt));
@@ -14637,7 +14960,7 @@ function loadCurrentChannel() {
 
   if (plantaoState === 'pending') plantaoState = null;
 
-  const reuseEl = ((document.hidden || _reusarUmaVez || TV90_IOS) && ytPodeReusar()) ? document.getElementById('ytplayer') : null;
+  const reuseEl = ((document.hidden || _reusarUmaVez || TV90_IOS || TV90_TV) && ytPodeReusar()) ? document.getElementById('ytplayer') : null;
   _reusarUmaVez = false;
   Array.from(playerEl.childNodes).forEach((n) => {
     if (!(_pre && n === _pre.el) && n !== reuseEl) ytDispose(n);
@@ -14768,6 +15091,7 @@ function loadCurrentChannel() {
   _ytLastState = -9;
   lastReportedCurrentTime = -1;
   currentTimeAdvanceCount = 0;
+  tv90ApNovoVideo(!!reuseEl);
 
   if (reuseEl && preUse) {
     preUse = null;
@@ -14885,6 +15209,7 @@ function loadCurrentChannel() {
       signalVideoStarted();
       return;
     }
+    if (tv90ApTravado(loadSeq, chkStart)) return;
     console.warn('[Canal 90] Vídeo não iniciou (removido/embed/restrito):', videoBeingLoaded, 'duration:', currentVideoDuration);
     ytDiag('NÃO INICIOU aos ' + slowMs + ' ms: ' + _ytMsgN + ' msgs, estado ' + _ytLastState + ', carregou ' + (_ytLoadedAt ? (_ytLoadedAt - iframeCreatedAtMs) + ' ms' : 'não') + ' → pula');
     skipBrokenVideo('timeout / vídeo indisponível');
@@ -14968,8 +15293,32 @@ const YT_DIAG = (function() {
   }
 })();
 
+var _diagEnviouUA = false;
+
+function ytDiagServidor(txt) {
+  // com ?diag=1 e o servidor/server.js rodando, cada linha também vai para o log do servidor
+  try {
+    if (location.protocol === 'file:' || typeof fetch !== 'function') return;
+    if (!_diagEnviouUA) {
+      _diagEnviouUA = true;
+      txt = 'UA=' + navigator.userAgent + ' | userActivation=' + (navigator.userActivation ? 'sim' : 'não') + ' | tela=' + screen.width + 'x' + screen.height + ' | ' + txt;
+    }
+    fetch('/ponte/diag', {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        m: String(txt).slice(0, 1500)
+      })
+    }).catch(() => {});
+  } catch (e) {}
+}
+
 function ytDiag(txt) {
   if (!YT_DIAG) return;
+  ytDiagServidor(txt);
   try {
     let d = document.getElementById('tv90Diag');
     if (!d) {
@@ -15163,6 +15512,7 @@ function skipBrokenVideo(reason) {
   const key = currentChannel + ':' + state.videoIndex;
   brokenVideos.add(key);
   const brokenVid = ch.videos[state.videoIndex];
+  if (/\b(100|101|150)\b/.test(reason) && brokenVid && brokenVid.id) tv90MarcaIndisponivel(brokenVid.id, reason);
   if (/^lento/.test(reason)) {
     try {
       const lid = brokenVid && (typeof brokenVid === 'string' ? brokenVid : brokenVid.id);
@@ -15177,7 +15527,7 @@ function skipBrokenVideo(reason) {
     nextIdx = (nextIdx + 1) % ch.videos.length;
     const candidate = ch.videos[nextIdx];
     const candidateKey = currentChannel + ':' + nextIdx;
-    if (!brokenVideos.has(candidateKey) && videoEligible(candidate, currentMode)) {
+    if (!brokenVideos.has(candidateKey) && videoEligible(candidate, currentMode) && !tv90Indisponivel(candidate && candidate.id)) {
       state.videoIndex = nextIdx;
       state.startOffset = isRealisticBroadcastChannel(currentChannel)
         ? initialBroadcastStartOffset(candidate, ch.hidden, false)
@@ -15435,8 +15785,11 @@ window.addEventListener('message', (e) => {
     else if (data.event === 'infoDelivery' && data.info && typeof data.info.playerState === 'number') _ytLastState = data.info.playerState;
     if (data.event === 'onStateChange' && data.info === 1) ytSawPlaying = true;
     if (data.event === 'infoDelivery' && data.info && data.info.playerState === 1) ytSawPlaying = true;
+    if (_ytLastState === -1 || _ytLastState === 3 || _ytLastState === 5) _apViuTransicao = true;
+    if (_ytLastState === 1 && _apViuTransicao) tv90ApTocou();
     if (data.event === 'onStateChange') {
       if (data.info === 1 || data.info === 3) killCaptions();
+      if (data.info === 2) tv90ApPausou();
       if (data.info === 2 && powered) {
         const gameOn = (typeof pongActive !== 'undefined' && pongActive) ||
           (typeof snakeActive !== 'undefined' && snakeActive) ||
@@ -22795,6 +23148,7 @@ function triggerLivePlantao() {
   currentTimeAdvanceCount = 0;
   iframeCreatedAtMs = Date.now();
   _ytLastState = -9;
+  tv90ApNovoVideo(reusar);
   plantaoState = 'pending';
   _plantaoIniciou = 0;
   clearTimeout(_plantaoFimT);
@@ -27161,6 +27515,10 @@ document.addEventListener('click', function(e) {
       }
       html = html.replace(bundleTag, embeddedBundle);
       html = html.replace(/<!--\s*The generated JS bundle[\s\S]*?-->/i, '');
+      // a lista de vídeos indisponíveis também vai embutida no arquivo único
+      const indispTag = /<script\b(?=[^>]*\bsrc\s*=\s*["'][^"']*tv90_indisponiveis\.js(?:\?[^"']*)?["'])[^>]*>\s*<\/script>/i;
+      html = html.replace(indispTag, () => '<script>window.TV90_INDISPONIVEIS = ' +
+        JSON.stringify(Array.isArray(window.TV90_INDISPONIVEIS) ? window.TV90_INDISPONIVEIS : []) + ';<\/script>');
 
       const baseHref = new URL('.', new URL(response.url || sourceUrl.href)).href;
       const baseTag = '<base href="' + baseHref.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '">';
