@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "tv90-remote",
-  "main": "src/index.js",
+  "main": "worker.js",
   "compatibility_date": "2026-12-08",
   "durable_objects": {
     "bindings": [
