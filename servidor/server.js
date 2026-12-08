@@ -15,6 +15,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { WebSocketServer } = require('ws');
 
 const PORT = +process.env.PORT || 8090;
@@ -134,13 +135,36 @@ function lerCorpo(req, max = 64 * 1024) {
   });
 }
 
+// gzip dos arquivos de texto (o index.html tem ~2,8 MB e a lista ~1,4 MB: comprimidos
+// ficam bem menores, o que ajuda TVs com Wi-Fi e processador fracos). Fica em memória
+// por arquivo/versão, então cada um é comprimido uma vez só.
+const gzCache = new Map(); // chave -> { tag, buf }
+const aceitaGzip = (req) => /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
+const comprimivel = (tipo) => /^(text\/|application\/(json|manifest\+json)|image\/svg)/.test(tipo);
+function gz(chave, tag, buf) {
+  const c = gzCache.get(chave);
+  if (c && c.tag === tag) return c.buf;
+  const z = zlib.gzipSync(buf, { level: 9 });
+  gzCache.set(chave, { tag, buf: z });
+  return z;
+}
+
 function arquivo(res, req, file, extraHeaders) {
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) return naoAchou(res);
     const tipo = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
     const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
     const h = Object.assign({ 'Content-Type': tipo, 'ETag': etag, 'Cache-Control': 'no-cache' }, extraHeaders || {});
+    if (comprimivel(tipo)) h['Vary'] = 'Accept-Encoding';
     if (req.headers['if-none-match'] === etag) { res.writeHead(304, h); return res.end(); }
+    if (comprimivel(tipo) && aceitaGzip(req) && st.size > 1024 && st.size < 64 * 1024 * 1024) {
+      let z;
+      try { z = gz(file, etag, fs.readFileSync(file)); } catch (e) { return naoAchou(res); }
+      h['Content-Encoding'] = 'gzip';
+      h['Content-Length'] = z.length;
+      res.writeHead(200, h);
+      return res.end(req.method === 'HEAD' ? undefined : z);
+    }
     h['Content-Length'] = st.size;
     res.writeHead(200, h);
     if (req.method === 'HEAD') return res.end();
@@ -165,8 +189,15 @@ function index(res, req) {
       const i = html.lastIndexOf('</body>');
       indexCache = { mtime: st.mtimeMs, buf: Buffer.from(i >= 0 ? html.slice(0, i) + tag + html.slice(i) : html + tag) };
     }
-    res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache', 'Content-Length': indexCache.buf.length });
-    res.end(req.method === 'HEAD' ? undefined : indexCache.buf);
+    const h = { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache', 'Vary': 'Accept-Encoding' };
+    let corpo = indexCache.buf;
+    if (aceitaGzip(req)) {
+      corpo = gz('index', indexCache.mtime, indexCache.buf);
+      h['Content-Encoding'] = 'gzip';
+    }
+    h['Content-Length'] = corpo.length;
+    res.writeHead(200, h);
+    res.end(req.method === 'HEAD' ? undefined : corpo);
   });
 }
 
@@ -200,6 +231,10 @@ async function rota(req, res) {
       const s = criaSala(ipDe(req));
       log(`sala ${s.code} (${s.t.slice(0, 6)}…) para ${ipDe(req)}`);
       return json(res, 200, { t: s.t, k: s.k, code: s.code });
+    }
+    if (p === '/ponte/diag') { // diagnóstico da TV (index.html com ?diag=1)
+      log(`diag ${ipDe(req)}: ${String(d.m || '').slice(0, 1500)}`);
+      return json(res, 200, { ok: 1 });
     }
     if (p === '/ponte/join') {
       const s = salas.get(String(d.t || ''));
