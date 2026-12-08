@@ -57,6 +57,53 @@ docker compose up -d --build
 
 O site fica em `http://IP-DO-COMPUTADOR:8090`. Para usar outra porta, troque o lado esquerdo de `"8090:8090"` no `docker-compose.yml`. As TVs pareadas ficam no volume `tv90-dados`, então o código de cada TV continua o mesmo depois de reiniciar o container. Para atualizar depois de um `git pull`, rode o mesmo comando de novo.
 
+### Vídeos no navegador da Smart TV
+
+Muitos navegadores de TV (Samsung/Tizen, LG/webOS, Android TV) bloqueiam o vídeo do YouTube que tenta começar **com som** sozinho. O player fica parado na capa, com o logo do YouTube, e antes o site achava que o vídeo tinha sido removido e pulava para o próximo, que travava do mesmo jeito.
+
+Agora, na TV:
+
+- cada vídeo começa **sem som** (isso os navegadores deixam) e o som é ligado assim que ele está tocando;
+- se o navegador não deixar ligar o som, o vídeo continua tocando mudo e aparece **"Aperte OK no controle para ligar o som"**. O OK é entregue direto ao player do YouTube, que é onde alguns navegadores exigem o clique;
+- se nem mudo o vídeo começar, aparece **"Aperte OK para começar o vídeo"** em vez de pular. Só pula se, mesmo depois do OK, o vídeo não tocar (esse sim deve estar fora do ar);
+- o mesmo player é reaproveitado de um vídeo para o outro, o que é mais leve para a TV;
+- a TV é levada direto para o modo TV (`?sala&tv=1`), também em hospedagem estática ou em subpasta.
+
+Se a sua TV não for detectada, abra `http://IP-DO-COMPUTADOR:8090/?sala&tv=1`. Para sair do modo TV num aparelho, use `?tv=0`.
+
+O servidor também envia o site comprimido (gzip): a TV baixa cerca de 1,7 MB em vez de 4,2 MB.
+
+Para diagnosticar uma TV, abra com `&diag=1` no fim do endereço: aparece um painel no rodapé, e cada linha também vai para o log do servidor.
+
+### Vídeos indisponíveis
+
+Parte do catálogo já não toca fora do YouTube (vídeos removidos, privados ou com embed desativado pelo dono). Esses vídeos nem entram no sorteio, em nenhum modo, inclusive na grade do Ao Vivo:
+
+- **`tv90_indisponiveis.js`**: lista gerada por `node ferramentas/verifica-indisponiveis.mjs`, que confere todo o catálogo no YouTube. Um GitHub Action roda isso toda segunda-feira e publica a lista atualizada.
+- Se um vídeo ficar indisponível depois disso, o site percebe na hora (pelo oEmbed do YouTube ou pelo erro do player), pula em cerca de 1 segundo e lembra dele no aparelho por 7 dias.
+
+## No ar, de graça
+
+### Cloudflare Workers (site completo, com o controle pelo celular)
+
+O GitHub Pages só serve arquivos, e o controle pelo celular precisa de um servidor de WebSocket. O plano gratuito do Cloudflare Workers faz as duas coisas no mesmo endereço, com HTTPS: os arquivos do site e a "ponte" TV ↔ celular (em `cloudflare/worker.js`, o mesmo protocolo do `servidor/server.js`, usando Durable Objects).
+
+Para publicar na sua conta do Cloudflare (precisa do Node.js 18+):
+
+```sh
+npm install
+npx wrangler login     # uma vez, abre o navegador
+npm run deploy
+```
+
+O endereço aparece no fim (algo como `https://tv90.SEU-SUBDOMINIO.workers.dev`). Na TV, abra esse endereço; no celular, escaneie o QR code. `npm run dev` roda a mesma versão localmente.
+
+Para publicar sozinho a cada push no GitHub, crie no Cloudflare um token de API com o modelo "Edit Cloudflare Workers" e cadastre no repositório os secrets `CLOUDFLARE_API_TOKEN` e `CLOUDFLARE_ACCOUNT_ID` (Settings → Secrets and variables → Actions). O workflow `.github/workflows/deploy.yml` cuida do resto.
+
+### GitHub Pages (espelho sem o controle)
+
+O repositório também pode ser publicado pelo GitHub Pages (Settings → Pages → Deploy from a branch → `main` / raiz). Tudo funciona, inclusive na Smart TV, menos o controle pelo celular, porque o Pages não tem servidor.
+
 ## Sobre o conteúdo e os direitos autorais
 
 Este é um projeto independente, sem vínculo, afiliação, parceria ou autorização do Canal 90 ou de seus responsáveis. A iniciativa é uma homenagem à ideia original e uma tentativa de preservar e tornar acessível sua estrutura histórica.

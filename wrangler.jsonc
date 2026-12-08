@@ -1,0 +1,32 @@
+{
+  // TV90 na nuvem (Cloudflare Workers, plano gratuito): site + controle pelo celular.
+  // Publicar:  npm run deploy      Testar localmente:  npm run dev
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tv90",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": ".nuvem", // montada por ferramentas/monta-nuvem.mjs
+    "binding": "ASSETS",
+    // caminhos exatos, como no servidor Node (sem trocar /cast/controle.html por /cast/controle)
+    "html_handling": "none",
+    "not_found_handling": "none",
+    // só estas rotas passam pelo Worker; o resto (lista, imagens, controle...) sai
+    // direto dos arquivos estáticos, que não contam na cota de requisições
+    "run_worker_first": [
+      "/", "/index.html", "/ponte/*",
+      "/cast", "/cast/", "/cast/index.html", "/cast/relay.php", "/cast/versao.json",
+      "/stats.php", "/qr", "/qr/", "/controle", "/controle/"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "REGISTRO", "class_name": "TV90Registro" },
+      { "name": "SALA", "class_name": "TV90Sala" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["TV90Registro", "TV90Sala"] }
+  ],
+  "observability": { "enabled": true }
+}

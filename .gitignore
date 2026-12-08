@@ -1,2 +1,5 @@
 servidor/node_modules/
 servidor/data/
+node_modules/
+.wrangler/
+.nuvem/

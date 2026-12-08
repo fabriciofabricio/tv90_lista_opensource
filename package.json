@@ -1,0 +1,14 @@
+{
+  "name": "tv90",
+  "private": true,
+  "description": "TV90 na nuvem (Cloudflare Workers): site + controle remoto pelo celular",
+  "scripts": {
+    "nuvem": "node ferramentas/monta-nuvem.mjs",
+    "dev": "node ferramentas/monta-nuvem.mjs && wrangler dev",
+    "deploy": "node ferramentas/monta-nuvem.mjs && wrangler deploy",
+    "indisponiveis": "node ferramentas/verifica-indisponiveis.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}
